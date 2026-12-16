@@ -76,9 +76,11 @@ Aplique sem esperar o usuário pedir:
 
 1. Escreva testes de sucesso, recusa e repetição para cada operação com efeito persistente. Confira que a recusa não alterou banco, fila, saldo nem integrações. Use os modelos de `references/atlas/13-testes.md`.
 2. Rode `python3 <pasta-da-skill>/scripts/verificar.py <pasta-do-projeto>`.
+   - O resultado é APROVADO (código 0), REPROVADO (1, há achado ALTA) ou INCOMPLETO (3, alguma verificação não pôde rodar, como gitleaks ou auditoria de um lockfile). Incompleto nunca é aprovado: diga ao usuário o que ficou sem verificar.
    - Corrija os achados ALTA antes de concluir.
    - Avalie os de gravidade MÉDIA.
    - Falso positivo vai para a ficha com o motivo.
+   - Para conferir RLS no banco real, use `--postgres-env NOME_DA_VARIAVEL` apontando para homologação ou um usuário só leitura. Nunca passe a URL na linha de comando.
    - O script não substitui a revisão de autorização, pagamentos e regras de negócio.
 3. A partir do perfil 2, instale as verificações no projeto, se ainda não existirem, e avise o usuário:
    - copie `scripts/verificar.py` para `.atlas/verificar.py`;

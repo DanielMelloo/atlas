@@ -1,22 +1,32 @@
 #!/usr/bin/env python3
 """Verificação mecânica de segurança do Atlas.
 
-Procura no projeto problemas que podem ser detectados por padrão de texto:
-segredos, variáveis públicas sensíveis, SQL montado com texto, TLS desligado,
-CORS aberto, regras de banco abertas, portas expostas e outros. Também roda
-gitleaks, npm audit e pip-audit quando estiverem instalados.
+Procura no projeto problemas detectáveis sem executar o código dele: segredos,
+variáveis públicas sensíveis, SQL montado com texto (por AST em Python), TLS
+desligado, CORS aberto, RLS pelo estado final das migrations, regras do Firebase,
+portas expostas e versões não fixadas. Também roda gitleaks, auditoria de
+dependências (osv-scanner ou npm/pnpm/yarn/pip-audit, inclusive em monorepos e
+lockfiles de Poetry, uv e Pipenv) e Semgrep, quando instalados.
 
 Uso:
-    python3 verificar.py [pasta_do_projeto] [--saida relatorio.md] [--sem-ferramentas]
+    python3 verificar.py [pasta] [--saida relatorio.md] [--sem-ferramentas]
+                         [--aceitar-incompleto] [--postgres-env VARIAVEL]
+
+Resultado e código de saída:
+    APROVADO    0  nenhum achado ALTA e tudo que se aplica foi verificado
+    REPROVADO   1  há achado ALTA
+    INCOMPLETO  3  sem achado ALTA, mas alguma verificação não pôde rodar
+                   (com --aceitar-incompleto, sai com 0 e o relatório avisa)
 
 Só usa a biblioteca padrão. Valores de segredos nunca são impressos.
-Código de saída: 1 se houver achado ALTA, 0 caso contrário.
 
 Segurança do próprio verificador: arquivos que são links simbólicos são ignorados,
-valores parecidos com segredos são mascarados no relatório e o git roda sem
-fsmonitor nem hooks. Mesmo assim, gitleaks, npm e pip-audit leem configurações do
-projeto. Para pastas baixadas de terceiros, que não vieram de um clone, use
---sem-ferramentas ou rode dentro de um contêiner descartável.
+valores parecidos com segredos são mascarados, nenhuma dependência do projeto é
+instalada e o git roda sem fsmonitor nem hooks. Mesmo assim, gitleaks, npm,
+osv-scanner e Semgrep leem configurações do projeto. Para pastas baixadas de
+terceiros que não vieram de um clone, use --sem-ferramentas ou um contêiner
+descartável. A URL do Postgres é lida de variável de ambiente para não aparecer
+na lista de processos.
 
 Um achado é um indício para revisão, não uma prova. Ausência de achados
 não prova que o projeto é seguro: as regras de autorização, pagamento e
@@ -25,6 +35,7 @@ lógica de negócio exigem revisão e testes (veja o atlas).
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import fnmatch
 import json
@@ -33,8 +44,15 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    tomllib = None
 
 PASTAS_IGNORADAS = {
     ".git", "node_modules", ".next", ".nuxt", "dist", "build", "out", ".venv", "venv",
@@ -220,6 +238,8 @@ def mascarar(linha: str, total: bool = False) -> str:
     """Oculta valores que podem ser segredos antes de irem para o relatório."""
     if total:
         linha = re.sub(r"([=:]\s*['\"]?)[^\s'\",;]+", r"\1***", linha)
+    for _, _, _, padrao, _ in SEGREDOS:
+        linha = re.sub(padrao, lambda m: m.group(0)[:4] + "***", linha)
     def parece_segredo(t: str) -> bool:
         # Nomes como NEXT_PUBLIC_SUPABASE_URL ficam visíveis; valores aleatórios não.
         tem_digito = any(ch.isdigit() for ch in t)
@@ -235,6 +255,8 @@ def resumo(linha: str, total: bool = False) -> str:
     return (linha[:157] + "...") if len(linha) > 160 else linha
 
 
+
+
 def eh_service_role_jwt(texto: str) -> list[int]:
     linhas = []
     for m in re.finditer(r"eyJ[A-Za-z0-9_-]{10,}\.(eyJ[A-Za-z0-9_-]{10,})\.[A-Za-z0-9_-]{10,}", texto):
@@ -248,6 +270,188 @@ def eh_service_role_jwt(texto: str) -> list[int]:
     return linhas
 
 
+# Marcadores de valor fictício. Só eles rebaixam um segredo; o nome do arquivo não,
+# porque credenciais reais aparecem com frequência em .env.example e afins.
+MARCADORES_FICTICIOS = re.compile(
+    r"example|exemplo|xxxx|your[_-]|seu[_-]|sua[_-]|placeholder|changeme|change_me|dummy|fake|ficticio|fictício|0{8,}|1234567890",
+    re.I)
+
+# Títulos de PADROES que, em arquivos .py, são avaliados pela AST em vez de regex.
+TITULOS_AST_PY = {
+    "SQL montado com interpolação", "Desserialização insegura", "Execução dinâmica de código",
+    "Comando de sistema com interpretador", "Verificação de certificado desligada",
+    "JWT sem verificação de assinatura", "Senha com hash rápido", "Gerador não criptográfico para valor sensível",
+}
+
+
+# ---------------------------------------------------------------- AST de Python
+
+SQL_PALAVRAS = re.compile(r"\b(select|insert|update|delete|where|from|into|values|set)\b", re.I)
+NOMES_SENSIVEIS = re.compile(r"token|otp|code|codigo|código|senha|password|passwd|secret|segredo|nonce|salt|chave|key", re.I)
+NOMES_SENHA = re.compile(r"password|passwd|senha|pwd", re.I)
+
+
+def _nome(no: ast.AST) -> str:
+    """Nome pontuado de uma chamada, como 'cur.execute' ou 'yaml.load'."""
+    if isinstance(no, ast.Name):
+        return no.id
+    if isinstance(no, ast.Attribute):
+        base = _nome(no.value)
+        return f"{base}.{no.attr}" if base else no.attr
+    if isinstance(no, ast.Call):
+        return _nome(no.func)
+    return ""
+
+
+def _texto_constante(no: ast.AST) -> str:
+    partes = []
+    for filho in ast.walk(no):
+        if isinstance(filho, ast.Constant) and isinstance(filho.value, str):
+            partes.append(filho.value)
+    return " ".join(partes)
+
+
+def _sql_montado(no: ast.AST) -> bool:
+    """Verdadeiro se o argumento é texto SQL montado com valores variáveis."""
+    if isinstance(no, ast.JoinedStr):
+        return any(isinstance(v, ast.FormattedValue) for v in no.values) and bool(SQL_PALAVRAS.search(_texto_constante(no)))
+    if isinstance(no, ast.BinOp) and isinstance(no.op, (ast.Add, ast.Mod)):
+        tem_variavel = any(not isinstance(lado, ast.Constant) for lado in (no.left, no.right))
+        return tem_variavel and bool(SQL_PALAVRAS.search(_texto_constante(no)))
+    if isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute) and no.func.attr == "format":
+        return bool(SQL_PALAVRAS.search(_texto_constante(no.func.value)))
+    return False
+
+
+def _kw(chamada: ast.Call, nome: str):
+    for k in chamada.keywords:
+        if k.arg == nome:
+            return k.value
+    return None
+
+
+def _falso(no) -> bool:
+    return isinstance(no, ast.Constant) and no.value is False
+
+
+def _verdadeiro(no) -> bool:
+    return isinstance(no, ast.Constant) and no.value is True
+
+
+class AnalisePython(ast.NodeVisitor):
+    def __init__(self, rel: str, linhas: list[str]):
+        self.rel, self.linhas, self.achados = rel, linhas, []
+        self.sql_montado: set[str] = set()  # variáveis que receberam SQL montado com valores
+
+    def _add(self, no, gravidade, regra, titulo, orientacao):
+        n = getattr(no, "lineno", 0)
+        linha = self.linhas[n - 1] if 0 < n <= len(self.linhas) else ""
+        self.achados.append(Achado(gravidade, regra, titulo, self.rel, n, resumo(linha), orientacao))
+
+    def visit_Call(self, no: ast.Call):
+        nome = _nome(no.func)
+        ultimo = nome.split(".")[-1]
+
+        primeiro = no.args[0] if no.args else None
+        montado = primeiro is not None and (_sql_montado(primeiro) or
+                                            (isinstance(primeiro, ast.Name) and primeiro.id in self.sql_montado))
+        if ultimo in {"execute", "executemany", "executescript", "raw", "extra", "text", "RawSQL", "query"} and montado:
+            self._add(no, "ALTA", "BD-02", "SQL montado com interpolação",
+                      "Passe valores como parâmetros (?, %s ou :nome) separados do texto SQL.")
+
+        if _verdadeiro(_kw(no, "shell")):
+            self._add(no, "MEDIA", "VAL-03", "Comando de sistema com interpretador",
+                      "Use subprocess com lista de argumentos e shell=False.")
+        if nome in {"os.system", "os.popen", "commands.getoutput"}:
+            self._add(no, "MEDIA", "VAL-03", "Comando de sistema com interpretador",
+                      "Use subprocess com lista de argumentos e shell=False.")
+
+        if nome in {"yaml.load", "yaml.load_all"}:
+            loader = _kw(no, "Loader") or (no.args[1] if len(no.args) > 1 else None)
+            if loader is None or not re.search(r"Safe", _nome(loader)):
+                self._add(no, "ALTA", "VAL-03", "Desserialização insegura", "Use yaml.safe_load.")
+        if nome in {"yaml.unsafe_load", "yaml.full_load", "pickle.load", "pickle.loads", "cPickle.loads",
+                    "marshal.load", "marshal.loads", "dill.load", "dill.loads", "jsonpickle.decode", "shelve.open"}:
+            self._add(no, "ALTA", "VAL-03", "Desserialização insegura", "Use JSON com esquema. Nunca desserialize dados externos.")
+
+        if isinstance(no.func, ast.Name) and no.func.id in {"eval", "exec"}:
+            self._add(no, "MEDIA", "VAL-03", "Execução dinâmica de código",
+                      "Remova ou garanta que nenhum dado externo chegue aqui.")
+
+        if _falso(_kw(no, "verify")) and not nome.startswith("jwt."):
+            self._add(no, "ALTA", "IA-03", "Verificação de certificado desligada",
+                      "Corrija a cadeia de certificados em vez de desligar a verificação.")
+        if ultimo == "_create_unverified_context":
+            self._add(no, "ALTA", "IA-03", "Verificação de certificado desligada",
+                      "Use o contexto padrão do ssl.")
+
+        if nome.endswith("jwt.decode") or nome == "decode" and "jwt" in self.rel.lower():
+            opcoes = _kw(no, "options")
+            sem_assinatura = isinstance(opcoes, ast.Dict) and any(
+                isinstance(k, ast.Constant) and k.value == "verify_signature" and _falso(v)
+                for k, v in zip(opcoes.keys, opcoes.values))
+            algs = _kw(no, "algorithms")
+            com_none = algs is not None and "none" in _texto_constante(algs).lower().split()
+            if sem_assinatura or com_none or _falso(_kw(no, "verify")):
+                self._add(no, "ALTA", "SES-03", "JWT sem verificação de assinatura",
+                          "Verifique assinatura, algoritmo fixo, emissor, público e prazo.")
+
+        if nome.split(".")[0] in {"hashlib"} and ultimo in {"md5", "sha1", "sha224", "sha256", "sha512", "new"}:
+            usados = " ".join(_nome(a) for arg in no.args for a in ast.walk(arg) if isinstance(a, (ast.Name, ast.Attribute)))
+            if NOMES_SENHA.search(usados):
+                self._add(no, "ALTA", "AUT-04", "Senha com hash rápido",
+                          "Use Argon2id (argon2-cffi) ou o hasher do framework.")
+        self.generic_visit(no)
+
+    def _random_em(self, valor: ast.AST) -> bool:
+        return any(isinstance(c, ast.Call) and _nome(c.func).startswith("random.") for c in ast.walk(valor))
+
+    def visit_Assign(self, no: ast.Assign):
+        alvos = " ".join(_nome(t) for t in no.targets)
+        for t in no.targets:
+            if isinstance(t, ast.Name):
+                if _sql_montado(no.value):
+                    self.sql_montado.add(t.id)
+                else:
+                    self.sql_montado.discard(t.id)
+        if NOMES_SENSIVEIS.search(alvos) and self._random_em(no.value):
+            self._add(no, "MEDIA", "CRI-01", "Gerador não criptográfico para valor sensível",
+                      "Use o módulo secrets (token_urlsafe, choice, randbelow).")
+        for t in no.targets:
+            if isinstance(t, ast.Attribute) and t.attr == "check_hostname" and _falso(no.value):
+                self._add(no, "ALTA", "IA-03", "Verificação de certificado desligada", "Mantenha check_hostname ligado.")
+            if isinstance(t, ast.Attribute) and t.attr == "verify_mode" and _nome(no.value).endswith("CERT_NONE"):
+                self._add(no, "ALTA", "IA-03", "Verificação de certificado desligada", "Use CERT_REQUIRED.")
+        self.generic_visit(no)
+
+    def visit_Return(self, no: ast.Return):
+        funcao = getattr(self, "_funcao", "")
+        if no.value is not None and NOMES_SENSIVEIS.search(funcao) and self._random_em(no.value):
+            self._add(no, "MEDIA", "CRI-01", "Gerador não criptográfico para valor sensível",
+                      "Use o módulo secrets (token_urlsafe, choice, randbelow).")
+        self.generic_visit(no)
+
+    def visit_FunctionDef(self, no):
+        anterior, self._funcao = getattr(self, "_funcao", ""), no.name
+        self.generic_visit(no)
+        self._funcao = anterior
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+
+def analisar_python(texto: str, rel: str) -> list[Achado] | None:
+    """Achados por AST, ou None se o arquivo não puder ser lido como Python 3."""
+    try:
+        arvore = ast.parse(texto)
+    except (SyntaxError, ValueError):
+        return None
+    analise = AnalisePython(rel, texto.splitlines())
+    analise.visit(arvore)
+    return analise.achados
+
+
+# ------------------------------------------------------------- conteúdo
+
 def verificar_conteudo(raiz: Path, extras: list[str]) -> list[Achado]:
     achados: list[Achado] = []
     compilados_seg = [(g, r, t, re.compile(p), o) for g, r, t, p, o in SEGREDOS]
@@ -258,19 +462,25 @@ def verificar_conteudo(raiz: Path, extras: list[str]) -> list[Achado]:
         if texto is None:
             continue
         rel = c.relative_to(raiz).as_posix()
-        exemplo = re.search(r"\.(example|sample|template|dist)$|example", c.name, re.I) is not None
         linhas = texto.splitlines()
         for g, r, t, rx, o in compilados_seg:
             for m in rx.finditer(texto):
                 n = texto.count("\n", 0, m.start()) + 1
-                grav = "BAIXA" if exemplo else g
-                achados.append(Achado(grav, r, t, rel, n, "[valor oculto]", o))
+                ficticio = MARCADORES_FICTICIOS.search(m.group(0)) is not None
+                grav = "BAIXA" if ficticio else g
+                titulo = t + (" (valor parece fictício)" if ficticio else "")
+                achados.append(Achado(grav, r, titulo, rel, n, "[valor oculto]", o))
         for n in eh_service_role_jwt(texto):
             achados.append(Achado("ALTA", "BD-04", "Chave service_role do Supabase", rel, n, "[valor oculto]",
                                   "Essa chave ignora RLS. Só pode existir no servidor e no cofre. Se foi versionada, gere outra (P03)."))
         if c.suffix.lower() == ".md":
             continue
+        via_ast = analisar_python(texto, rel) if c.suffix.lower() == ".py" else None
+        if via_ast is not None:
+            achados += via_ast
         for g, r, t, rx, o in compilados:
+            if via_ast is not None and t in TITULOS_AST_PY:
+                continue
             for m in rx.finditer(texto):
                 n = texto.count("\n", 0, m.start()) + 1
                 linha = linhas[n - 1] if n - 1 < len(linhas) else ""
@@ -279,6 +489,109 @@ def verificar_conteudo(raiz: Path, extras: list[str]) -> list[Achado]:
                 achados.append(Achado(g, r, t, rel, n, resumo(linha, total=(r == "INF-02")), o))
     return achados
 
+
+# ------------------------------------------------------------- RLS
+
+def _sem_comentarios_sql(txt: str) -> str:
+    """Remove comentários preservando as quebras de linha, para manter a numeração."""
+    txt = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), txt, flags=re.S)
+    return re.sub(r"--[^\n]*", "", txt)
+
+
+def _tabela(nome: str) -> tuple[str, str]:
+    partes = nome.replace('"', "").lower().split(".")
+    return (partes[0], partes[1]) if len(partes) > 1 else ("public", partes[0])
+
+
+ID = r'((?:"[^"]+"|[\w]+)(?:\.(?:"[^"]+"|[\w]+))?)'
+EVENTOS_SQL = [
+    ("create", re.compile(rf"\bcreate\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?{ID}", re.I)),
+    ("enable", re.compile(rf"\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{ID}\s+enable\s+row\s+level\s+security", re.I)),
+    ("disable", re.compile(rf"\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{ID}\s+disable\s+row\s+level\s+security", re.I)),
+    ("rename", re.compile(rf"\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?{ID}\s+rename\s+to\s+((?:\"[^\"]+\"|\w+))", re.I)),
+    ("drop", re.compile(r"\bdrop\s+table\s+(?:if\s+exists\s+)?([^;]+?)(?:\s+cascade|\s+restrict)?\s*;", re.I)),
+    ("policy", re.compile(rf"\bcreate\s+policy\s+(?:\"[^\"]+\"|\w+)\s+on\s+{ID}([^;]*);", re.I)),
+]
+
+
+def estado_rls(raiz: Path) -> tuple[dict, list[Achado]]:
+    """Reproduz as migrations em ordem e devolve o estado final de RLS das tabelas públicas."""
+    pasta = raiz / "supabase" / "migrations"
+    if pasta.is_dir():
+        arquivos_sql = sorted((p for p in procurar(pasta, "*.sql")), key=lambda p: p.relative_to(pasta).as_posix())
+    else:
+        arquivos_sql = sorted(procurar(raiz, "*.sql"), key=lambda p: p.relative_to(raiz).as_posix())
+    tabelas: dict[tuple[str, str], dict] = {}
+    abertas: list[Achado] = []
+    for sql in arquivos_sql:
+        rel = sql.relative_to(raiz).as_posix()
+        txt = _sem_comentarios_sql(sql.read_text(encoding="utf-8", errors="replace"))
+        eventos = []
+        for tipo, rx in EVENTOS_SQL:
+            for m in rx.finditer(txt):
+                eventos.append((m.start(), tipo, m))
+        for pos, tipo, m in sorted(eventos, key=lambda e: e[0]):
+            linha = txt.count("\n", 0, pos) + 1
+            if tipo == "create":
+                tabelas[_tabela(m.group(1))] = {"rls": False, "arquivo": rel, "linha": linha}
+            elif tipo in ("enable", "disable"):
+                t = _tabela(m.group(1))
+                if t in tabelas:
+                    tabelas[t].update(rls=(tipo == "enable"), arquivo=rel, linha=linha)
+            elif tipo == "rename":
+                antiga = _tabela(m.group(1))
+                if antiga in tabelas:
+                    tabelas[(antiga[0], m.group(2).replace('"', "").lower())] = tabelas.pop(antiga)
+            elif tipo == "drop":
+                for nome in m.group(1).split(","):
+                    tabelas.pop(_tabela(nome.strip()), None)
+            elif tipo == "policy":
+                corpo = re.sub(r"\s+", " ", m.group(2).lower())
+                if re.search(r"(using|with check)\s*\(\s*true\s*\)", corpo):
+                    papeis = re.search(r"\bto\s+([\w\s,]+?)(?:\s+using|\s+with|$)", corpo)
+                    quem = papeis.group(1).strip() if papeis else "public"
+                    abertas.append(Achado("MEDIA", "BD-04", f"Política RLS aberta (true) em {_tabela(m.group(1))[1]} para {quem}",
+                                          rel, linha, "", "Confirme que o acesso irrestrito é intencional, como num catálogo público. "
+                                          "Para dados de usuários, compare com auth.uid()."))
+    return tabelas, abertas
+
+
+def rls_no_banco(var: str) -> tuple[list[Achado], str | None]:
+    """Consulta o estado real de RLS num Postgres. A URL vem de uma variável de ambiente."""
+    url = os.environ.get(var)
+    if not url:
+        return [], f"variável {var} não definida"
+    if not shutil.which("psql"):
+        return [], "psql não instalado"
+    u = urlparse(url)
+    env = dict(os.environ, PGHOST=u.hostname or "", PGPORT=str(u.port or 5432), PGUSER=unquote(u.username or ""),
+               PGPASSWORD=unquote(u.password or ""), PGDATABASE=(u.path or "/postgres").lstrip("/") or "postgres",
+               PGSSLMODE=os.environ.get("PGSSLMODE", "require"), PGCONNECT_TIMEOUT="15")
+    consulta = (
+        "select 't', c.relname, c.relrowsecurity::text from pg_class c join pg_namespace n on n.oid = c.relnamespace "
+        "where n.nspname = 'public' and c.relkind in ('r','p') "
+        "union all select 'p', tablename || ' / ' || policyname, array_to_string(roles, ',') from pg_policies "
+        "where schemaname = 'public' and (qual = 'true' or with_check = 'true');")
+    try:
+        p = subprocess.run(["psql", "-X", "-At", "-F", "|", "-v", "ON_ERROR_STOP=1", "-c", consulta],
+                           env=env, capture_output=True, text=True, timeout=60)
+    except Exception as e:  # noqa: BLE001
+        return [], f"falha ao executar psql: {type(e).__name__}"
+    if p.returncode:
+        return [], "psql não conseguiu consultar o banco (confira a URL, a rede e as permissões)"
+    achados = []
+    for linha in p.stdout.splitlines():
+        tipo, nome, valor = (linha.split("|") + ["", ""])[:3]
+        if tipo == "t" and valor == "false":
+            achados.append(Achado("ALTA", "BD-04", f"Tabela sem RLS no banco: {nome}", f"banco ({var})", 0, "",
+                                  "Ative RLS e crie políticas por operação."))
+        elif tipo == "p":
+            achados.append(Achado("MEDIA", "BD-04", f"Política aberta no banco: {nome} para {valor}", f"banco ({var})", 0, "",
+                                  "Confirme que o acesso irrestrito é intencional."))
+    return achados, None
+
+
+# ------------------------------------------------------------- estrutura
 
 def verificar_estrutura(raiz: Path) -> list[Achado]:
     achados: list[Achado] = []
@@ -318,8 +631,8 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
         txt = wf.read_text(encoding="utf-8", errors="replace")
         for i, l in enumerate(txt.splitlines(), 1):
             m = re.search(r"uses:\s*([\w.-]+/[\w./-]+)@([\w.-]+)", l)
-            if m and not re.fullmatch(r"[0-9a-f]{40}", m.group(2)) and not m.group(1).startswith(("actions/", "github/")):
-                achados.append(Achado("BAIXA", "INF-04", "Ação de CI de terceiro sem hash fixo", wf.relative_to(raiz).as_posix(), i,
+            if m and not re.fullmatch(r"[0-9a-f]{40}", m.group(2)):
+                achados.append(Achado("BAIXA", "INF-04", "Ação de CI sem hash fixo", wf.relative_to(raiz).as_posix(), i,
                                       resumo(l), "Fixe pelo hash completo do commit."))
             if re.search(r"pull_request_target", l):
                 achados.append(Achado("MEDIA", "INF-05", "Workflow com pull_request_target", wf.relative_to(raiz).as_posix(), i,
@@ -342,24 +655,22 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
             achados.append(Achado("MEDIA", "CLD-03", "Contêiner roda como root", df.relative_to(raiz).as_posix(), 0, "",
                                   "Adicione um usuário sem privilégios com USER."))
 
-    # Supabase: tabelas sem RLS
-    criadas, com_rls = {}, set()
-    for sql in procurar(raiz, "*.sql"):
-        if any(p in PASTAS_IGNORADAS for p in sql.relative_to(raiz).parts):
-            continue
-        txt = sql.read_text(encoding="utf-8", errors="replace")
-        for m in re.finditer(r"create\s+table\s+(?:if\s+not\s+exists\s+)?([\w.\"]+)", txt, re.I):
-            nome = m.group(1).replace('"', "").split(".")[-1].lower()
-            esquema = m.group(1).replace('"', "").split(".")[0].lower() if "." in m.group(1) else "public"
-            if esquema == "public":
-                criadas.setdefault(nome, (sql.relative_to(raiz).as_posix(), txt.count("\n", 0, m.start()) + 1))
-        for m in re.finditer(r"alter\s+table\s+(?:only\s+)?([\w.\"]+)\s+enable\s+row\s+level\s+security", txt, re.I):
-            com_rls.add(m.group(1).replace('"', "").split(".")[-1].lower())
+    # Imagens de contêiner em workflows sem digest
+    for wf in [w for w in procurar(raiz, "*.y*ml") if w.parent == raiz / ".github" / "workflows"]:
+        for i, l in enumerate(wf.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            m = re.search(r"(?:docker\s+run\b[^\n]*?\s|image:\s*['\"]?|container:\s*['\"]?)((?:[\w.-]+/)+[\w.-]+:[\w.-]+)(?!@sha256)", l)
+            if m and "@sha256:" not in l:
+                achados.append(Achado("BAIXA", "INF-04", "Imagem de contêiner fixada só por tag", wf.relative_to(raiz).as_posix(), i,
+                                      resumo(l), "Fixe por digest (imagem@sha256:...) ou use o binário oficial conferido por SHA-256."))
+
+    # RLS: estado final das migrations
     if (raiz / "supabase").exists():
-        for nome, (arq, n) in criadas.items():
-            if nome not in com_rls:
-                achados.append(Achado("ALTA", "BD-04", f"Tabela pública sem RLS: {nome}", arq, n, "",
+        tabelas, abertas = estado_rls(raiz)
+        for (esquema, nome), info in sorted(tabelas.items()):
+            if esquema == "public" and not info["rls"]:
+                achados.append(Achado("ALTA", "BD-04", f"Tabela pública sem RLS: {nome}", info["arquivo"], info["linha"], "",
                                       "Ative RLS e crie políticas por operação, testando com as identidades reais."))
+        achados += abertas
 
     # Firebase
     for nome in ["firestore.rules", "storage.rules", "database.rules.json"]:
@@ -374,9 +685,11 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
     return achados
 
 
-def rodar(cmd: list[str], raiz: Path, tempo: int = 300) -> tuple[int, str]:
+# ------------------------------------------------------------- ferramentas externas
+
+def rodar(cmd: list[str], pasta: Path, tempo: int = 300, env: dict | None = None) -> tuple[int, str]:
     try:
-        p = subprocess.run(cmd, cwd=raiz, capture_output=True, text=True, timeout=tempo)
+        p = subprocess.run(cmd, cwd=pasta, capture_output=True, text=True, timeout=tempo, env=env)
         return p.returncode, p.stdout + p.stderr
     except subprocess.TimeoutExpired:
         return -1, "tempo esgotado"
@@ -384,78 +697,247 @@ def rodar(cmd: list[str], raiz: Path, tempo: int = 300) -> tuple[int, str]:
         return -1, str(e)
 
 
-def ferramentas(raiz: Path) -> tuple[list[Achado], list[str]]:
-    achados, notas = [], []
-    if shutil.which("gitleaks"):
-        alvo = ["gitleaks", "git" if (raiz / ".git").exists() else "dir", "--redact", "--no-banner",
-                "--report-format", "json", "--report-path", "-", "--exit-code", "0", str(raiz)]
-        cod, saida = rodar(alvo, raiz)
+def _json_em(saida: str):
+    """Primeiro documento JSON da saída (objeto ou lista)."""
+    for abre in ("{", "["):
+        i = saida.find(abre)
+        if i >= 0:
+            try:
+                return json.JSONDecoder().raw_decode(saida[i:])[0]
+            except ValueError:
+                continue
+    raise ValueError("sem JSON")
+
+
+LOCKFILES = {
+    "package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn",
+    "bun.lock": "bun", "bun.lockb": "bun", "poetry.lock": "poetry", "uv.lock": "uv", "Pipfile.lock": "pipenv",
+    "go.sum": "go", "Cargo.lock": "cargo", "Gemfile.lock": "ruby", "composer.lock": "php",
+}
+
+
+def encontrar_manifestos(raiz: Path) -> list[tuple[Path, str]]:
+    achados = []
+    for c in percorrer(raiz):
+        if c.name in LOCKFILES:
+            achados.append((c, LOCKFILES[c.name]))
+        elif re.fullmatch(r"requirements[\w.-]*\.txt", c.name):
+            achados.append((c, "requirements"))
+    return sorted(achados, key=lambda x: x[0].as_posix())
+
+
+def _requisitos_de_lock(arquivo: Path, tipo: str) -> list[str]:
+    """Converte poetry.lock, uv.lock e Pipfile.lock em linhas nome==versão, sem instalar nada."""
+    if tipo in ("poetry", "uv"):
+        if tomllib is None:
+            raise ValueError("tomllib exige Python 3.11+")
+        dados = tomllib.loads(arquivo.read_text(encoding="utf-8"))
+        return [f"{p['name']}=={p['version']}" for p in dados.get("package", []) if p.get("name") and p.get("version")
+                and not (isinstance(p.get("source"), dict) and ("editable" in p["source"] or "virtual" in p["source"]))]
+    if tipo == "pipenv":
+        dados = json.loads(arquivo.read_text(encoding="utf-8"))
+        return [f"{n}{v['version']}" for n, v in dados.get("default", {}).items() if isinstance(v, dict) and v.get("version")]
+    return []
+
+
+def _contar_npm(dados: dict) -> tuple[int, int]:
+    v = dados.get("metadata", {}).get("vulnerabilities", {})
+    return v.get("critical", 0) + v.get("high", 0), v.get("moderate", 0) + v.get("low", 0)
+
+
+def auditar_dependencias(raiz: Path) -> tuple[list[Achado], list[str], list[str]]:
+    """Audita todos os lockfiles do projeto, inclusive monorepos. Devolve achados, notas e pendências."""
+    achados, notas, incompletas = [], [], []
+    manifestos = encontrar_manifestos(raiz)
+    if not manifestos:
+        return achados, ["Nenhum lockfile ou requirements encontrado."], incompletas
+
+    if shutil.which("osv-scanner"):
+        cod, saida = rodar(["osv-scanner", "scan", "source", "-r", "--format", "json", str(raiz)], raiz, 600)
+        if "unknown command" in saida.lower() or "no help topic" in saida.lower():
+            cod, saida = rodar(["osv-scanner", "-r", "--format", "json", str(raiz)], raiz, 600)
         try:
-            inicio = saida.index("[")
-            itens = json.loads(saida[inicio:saida.rindex("]") + 1])
-            for it in itens:
-                achados.append(Achado("ALTA", "INF-07", f"gitleaks: {it.get('RuleID') or it.get('Description')}",
-                                      it.get("File", "?"), int(it.get("StartLine") or 0),
-                                      f"commit {str(it.get('Commit', ''))[:10]}" if it.get("Commit") else "[valor oculto]",
-                                      "Trate como exposto mesmo que já tenha sido apagado: revogue e substitua (P03)."))
-            notas.append(f"gitleaks: {len(itens)} achado(s), histórico {'incluído' if (raiz / '.git').exists() else 'não disponível'}.")
-        except ValueError:
-            notas.append("gitleaks: execução sem saída legível. Rode manualmente com --redact.")
-    else:
-        notas.append("gitleaks não instalado: o histórico do Git não foi verificado (INF-07).")
+            dados = _json_em(saida)
+            total = 0
+            for res in dados.get("results", []):
+                origem = Path(res.get("source", {}).get("path", "?"))
+                try:
+                    origem_rel = origem.relative_to(raiz).as_posix()
+                except ValueError:
+                    origem_rel = origem.name
+                for pac in res.get("packages", []):
+                    if not pac.get("vulnerabilities"):
+                        continue
+                    total += 1
+                    notas_sev = [float(g["max_severity"]) for g in pac.get("groups", []) if str(g.get("max_severity", "")).replace(".", "", 1).isdigit()]
+                    grav = "ALTA" if notas_sev and max(notas_sev) >= 7 else "MEDIA"
+                    p = pac.get("package", {})
+                    achados.append(Achado(grav, "DEV-01", f"Dependência com falha conhecida: {p.get('name')} {p.get('version')}",
+                                          origem_rel, 0, ", ".join(v.get("id", "") for v in pac["vulnerabilities"][:3]),
+                                          "Atualize para a versão corrigida e repita os testes."))
+            notas.append(f"osv-scanner: {len(manifestos)} manifesto(s), {total} pacote(s) com falha conhecida.")
+            return achados, notas, incompletas
+        except (ValueError, AttributeError):
+            notas.append("osv-scanner: resultado ilegível. Caindo para as ferramentas de cada ecossistema.")
+
+    for arquivo, tipo in manifestos:
+        pasta, rel = arquivo.parent, arquivo.relative_to(raiz).as_posix()
+        if tipo in ("npm", "pnpm"):
+            ferramenta = "npm" if tipo == "npm" else "pnpm"
+            if not shutil.which(ferramenta):
+                incompletas.append(f"{rel}: {ferramenta} não instalado")
+                continue
+            cmd = ["npm", "audit", "--json", "--omit=dev"] if tipo == "npm" else ["pnpm", "audit", "--json", "--prod"]
+            _, saida = rodar(cmd, pasta)
+            try:
+                altas, outras = _contar_npm(_json_em(saida))
+            except (ValueError, AttributeError):
+                incompletas.append(f"{rel}: {ferramenta} audit sem resultado legível (sem rede?)")
+                continue
+            notas.append(f"{ferramenta} audit em {rel}: {altas} crítica(s) ou alta(s), {outras} outra(s).")
+            if altas:
+                achados.append(Achado("ALTA", "DEV-01", f"{altas} dependência(s) com falha crítica ou alta", rel, 0, "",
+                                      f"Rode {ferramenta} audit, atualize para versões corrigidas e repita os testes."))
+        elif tipo == "yarn":
+            if not shutil.which("yarn"):
+                incompletas.append(f"{rel}: yarn não instalado")
+                continue
+            _, versao = rodar(["yarn", "--version"], pasta, 30)
+            if not versao.strip().startswith("1."):
+                incompletas.append(f"{rel}: Yarn 2+ exige osv-scanner para auditoria")
+                continue
+            _, saida = rodar(["yarn", "audit", "--json", "--groups", "dependencies"], pasta)
+            resumo_yarn = None
+            for linha_json in saida.splitlines():
+                try:
+                    obj = json.loads(linha_json)
+                except ValueError:
+                    continue
+                if obj.get("type") == "auditSummary":
+                    resumo_yarn = obj.get("data", {}).get("vulnerabilities", {})
+            if resumo_yarn is None:
+                incompletas.append(f"{rel}: yarn audit sem resultado legível (sem rede?)")
+                continue
+            altas = resumo_yarn.get("critical", 0) + resumo_yarn.get("high", 0)
+            notas.append(f"yarn audit em {rel}: {altas} crítica(s) ou alta(s).")
+            if altas:
+                achados.append(Achado("ALTA", "DEV-01", f"{altas} dependência(s) com falha crítica ou alta", rel, 0, "",
+                                      "Atualize para versões corrigidas e repita os testes."))
+        elif tipo in ("requirements", "poetry", "uv", "pipenv"):
+            if not shutil.which("pip-audit"):
+                incompletas.append(f"{rel}: pip-audit não instalado")
+                continue
+            temporario = None
+            try:
+                if tipo == "requirements":
+                    alvo = arquivo
+                else:
+                    linhas_req = _requisitos_de_lock(arquivo, tipo)
+                    temporario = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
+                    temporario.write("\n".join(linhas_req) + "\n")
+                    temporario.close()
+                    alvo = Path(temporario.name)
+                # --no-deps --disable-pip: audita as versões fixadas sem instalar nada,
+                # porque instalar pacotes de um projeto desconhecido executa código dele.
+                _, saida = rodar(["pip-audit", "-f", "json", "-r", str(alvo), "--no-deps", "--disable-pip"], pasta)
+                dados = _json_em(saida)
+                deps = dados["dependencies"] if isinstance(dados, dict) else dados
+                vuln = [d for d in deps if d.get("vulns")]
+                notas.append(f"pip-audit em {rel}: {len(vuln)} pacote(s) com falha conhecida.")
+                if vuln:
+                    achados.append(Achado("ALTA", "DEV-01", f"{len(vuln)} pacote(s) Python com falha conhecida", rel, 0,
+                                          ", ".join(d["name"] for d in vuln[:8]), "Atualize para versões corrigidas e repita os testes."))
+            except (ValueError, KeyError, AttributeError, OSError):
+                incompletas.append(f"{rel}: pip-audit sem resultado legível (versões sem == ou sem rede?)")
+            finally:
+                if temporario is not None:
+                    os.unlink(temporario.name)
+        else:
+            incompletas.append(f"{rel}: ecossistema {tipo} exige osv-scanner para auditoria")
+    return achados, notas, incompletas
+
+
+def executar_gitleaks(raiz: Path) -> tuple[list[Achado], list[str], list[str]]:
+    achados, notas, incompletas = [], [], []
+    tem_git = (raiz / ".git").exists()
+    if not shutil.which("gitleaks"):
+        incompletas.append("gitleaks não instalado: " + ("histórico do Git e arquivos não verificados por ele" if tem_git else "arquivos não verificados por ele"))
+        return achados, notas, incompletas
+    alvo = ["gitleaks", "git" if tem_git else "dir", "--redact", "--no-banner",
+            "--report-format", "json", "--report-path", "-", "--exit-code", "0", str(raiz)]
+    _, saida = rodar(alvo, raiz)
+    try:
+        itens = _json_em(saida)
+        if not isinstance(itens, list):
+            raise ValueError
+    except ValueError:
+        incompletas.append("gitleaks executou, mas o resultado não pôde ser lido")
+        return achados, notas, incompletas
+    for it in itens:
+        achados.append(Achado("ALTA", "INF-07", f"gitleaks: {it.get('RuleID') or it.get('Description')}",
+                              it.get("File", "?"), int(it.get("StartLine") or 0),
+                              f"commit {str(it.get('Commit', ''))[:10]}" if it.get("Commit") else "[valor oculto]",
+                              "Trate como exposto mesmo que já tenha sido apagado: revogue e substitua (P03)."))
+    notas.append(f"gitleaks: {len(itens)} achado(s), histórico {'incluído' if tem_git else 'não disponível'}.")
     for cfg in [".gitleaks.toml", ".gitleaksignore"]:
         if (raiz / cfg).exists():
             notas.append(f"O projeto tem {cfg}: confira se as exceções não escondem segredos reais.")
-
-    if (raiz / "package.json").exists():
-        if shutil.which("npm") and any((raiz / l).exists() for l in ["package-lock.json", "npm-shrinkwrap.json"]):
-            cod, saida = rodar(["npm", "audit", "--json", "--omit=dev"], raiz)
-            try:
-                dados = json.loads(saida[saida.index("{"):])
-                v = dados.get("metadata", {}).get("vulnerabilities", {})
-                altas = v.get("critical", 0) + v.get("high", 0)
-                notas.append(f"npm audit (produção): críticas {v.get('critical', 0)}, altas {v.get('high', 0)}, moderadas {v.get('moderate', 0)}.")
-                if altas:
-                    achados.append(Achado("ALTA", "DEV-01", f"{altas} dependência(s) com falha crítica ou alta", "package.json", 0, "",
-                                          "Rode npm audit, atualize para versões corrigidas e repita os testes."))
-            except Exception:
-                notas.append("npm audit: não foi possível ler o resultado (sem rede?).")
-        else:
-            notas.append("npm audit não executado (npm ou package-lock.json ausente).")
-
-    if (raiz / "requirements.txt").exists() or (raiz / "pyproject.toml").exists():
-        if not shutil.which("pip-audit"):
-            notas.append("pip-audit não instalado: dependências Python não auditadas.")
-        elif not (raiz / "requirements.txt").exists():
-            notas.append("pip-audit não executado: sem requirements.txt. Rode pip-audit no ambiente já instalado do projeto.")
-        else:
-            # --no-deps --disable-pip: audita as versões fixadas sem instalar nada,
-            # porque instalar pacotes de um projeto desconhecido executa código dele.
-            args = ["pip-audit", "-f", "json", "-r", "requirements.txt", "--no-deps", "--disable-pip"]
-            cod, saida = rodar(args, raiz)
-            try:
-                dados = json.loads(saida[saida.index("{"):] if saida.lstrip().startswith("{") else saida[saida.index("["):])
-                deps = dados["dependencies"] if isinstance(dados, dict) else dados
-                vuln = [d for d in deps if d.get("vulns")]
-                notas.append(f"pip-audit: {len(vuln)} pacote(s) com falha conhecida.")
-                if vuln:
-                    achados.append(Achado("ALTA", "DEV-01", f"{len(vuln)} pacote(s) Python com falha conhecida", "requirements.txt", 0,
-                                          ", ".join(d["name"] for d in vuln[:8]), "Atualize para versões corrigidas e repita os testes."))
-            except Exception:
-                notas.append("pip-audit: não foi possível ler o resultado (exige versões fixadas com ==).")
-    return achados, notas
+    return achados, notas, incompletas
 
 
-def relatorio(raiz: Path, achados: list[Achado], notas: list[str]) -> str:
+SEVERIDADE_SEMGREP = {"ERROR": "ALTA", "WARNING": "MEDIA", "INFO": "BAIXA"}
+
+
+def executar_semgrep(raiz: Path, config: str) -> tuple[list[Achado], list[str], list[str]]:
+    """Análise semântica opcional. Sem Semgrep, o resultado não fica incompleto, só menos profundo."""
+    if not shutil.which("semgrep"):
+        return [], ["Semgrep não instalado: análise semântica de JavaScript/TypeScript e outras linguagens não executada (opcional)."], []
+    cmd = ["semgrep", "scan", "--config", config, "--json", "--metrics=off", "--quiet", "--timeout", "30"]
+    for pasta in sorted(PASTAS_IGNORADAS):
+        cmd += ["--exclude", pasta]
+    cmd.append(str(raiz))
+    env = dict(os.environ, SEMGREP_ENABLE_VERSION_CHECK="0", SEMGREP_SEND_METRICS="off")
+    _, saida = rodar(cmd, raiz, 900, env=env)
+    try:
+        dados = _json_em(saida)
+        resultados = dados["results"]
+    except (ValueError, KeyError, TypeError):
+        return [], [], [f"Semgrep executou com a configuração {config}, mas o resultado não pôde ser lido"]
+    achados = []
+    for r in resultados:
+        caminho = Path(r.get("path", "?"))
+        try:
+            rel = (caminho if caminho.is_absolute() else raiz / caminho).resolve().relative_to(raiz).as_posix()
+        except ValueError:
+            rel = caminho.as_posix()
+        extra = r.get("extra", {})
+        achados.append(Achado(SEVERIDADE_SEMGREP.get(extra.get("severity", ""), "MEDIA"), "SEMGREP",
+                              r.get("check_id", "regra").split(".")[-1], rel, int(r.get("start", {}).get("line", 0)), "",
+                              mascarar(str(extra.get("message", ""))[:200]).replace("\n", " ")))
+    return achados, [f"Semgrep ({config}): {len(achados)} achado(s)."], []
+
+
+# ------------------------------------------------------------- relatório
+
+def relatorio(raiz: Path, achados: list[Achado], notas: list[str], incompletas: list[str], aceitar_incompleto: bool) -> tuple[str, str]:
     unicos = {}
     for a in achados:
         unicos.setdefault((a.regra, a.titulo, a.arquivo, a.linha), a)
     achados = sorted(unicos.values(), key=lambda a: (ORDEM[a.gravidade], a.regra, a.arquivo, a.linha))
     cont = {g: sum(1 for a in achados if a.gravidade == g) for g in ORDEM}
+    if cont["ALTA"]:
+        status = "REPROVADO"
+    elif incompletas:
+        status = "INCOMPLETO (aceito por opção)" if aceitar_incompleto else "INCOMPLETO"
+    else:
+        status = "APROVADO"
     out = [f"# Verificação automática do Atlas\n\nProjeto: `{raiz.name}`\n\n",
-           f"**ALTA {cont['ALTA']} · MÉDIA {cont['MEDIA']} · BAIXA {cont['BAIXA']}**\n\n",
-           "Achados são indícios para revisão. Confirme cada um antes de corrigir e registre falsos positivos com o motivo. "
-           "Esta verificação não cobre autorização, regras de negócio, pagamentos e fluxos legais: esses exigem revisão e os testes T01 a T56.\n\n"]
+           f"**Resultado: {status}**\n\n",
+           f"**ALTA {cont['ALTA']} · MÉDIA {cont['MEDIA']} · BAIXA {cont['BAIXA']}**\n\n"]
+    if incompletas:
+        out.append("A verificação não cobriu tudo:\n\n" + "".join(f"- {i}\n" for i in incompletas) + "\n")
+    out.append("Achados são indícios para revisão. Confirme cada um antes de corrigir e registre falsos positivos com o motivo. "
+               "Esta verificação não cobre autorização, regras de negócio, pagamentos e fluxos legais: esses exigem revisão e os testes T01 a T56.\n\n")
     if achados:
         out.append("| Gravidade | Regra | Problema | Local | Trecho | O que fazer |\n| --- | --- | --- | --- | --- | --- |\n")
         for a in achados:
@@ -467,14 +949,24 @@ def relatorio(raiz: Path, achados: list[Achado], notas: list[str]) -> str:
         out.append("Nenhum achado mecânico.\n")
     if notas:
         out.append("\n## Ferramentas externas\n\n" + "".join(f"- {n}\n" for n in notas))
-    return "".join(out)
+    return "".join(out), status
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Verificação mecânica de segurança do Atlas")
+    ap = argparse.ArgumentParser(
+        description="Verificação mecânica de segurança do Atlas",
+        epilog="Códigos de saída: 0 aprovado, 1 achado ALTA, 3 verificação incompleta, 2 erro de uso.")
     ap.add_argument("pasta", nargs="?", default=".")
     ap.add_argument("--saida", help="grava o relatório em Markdown neste arquivo")
-    ap.add_argument("--sem-ferramentas", action="store_true", help="não roda gitleaks, npm audit e pip-audit")
+    ap.add_argument("--sem-ferramentas", action="store_true",
+                    help="não roda gitleaks, auditoria de dependências nem Semgrep (o resultado fica INCOMPLETO)")
+    ap.add_argument("--aceitar-incompleto", action="store_true",
+                    help="sai com 0 em vez de 3 quando não há achado ALTA mas a verificação não cobriu tudo")
+    ap.add_argument("--semgrep-config", default="p/default",
+                    help="configuração do Semgrep (padrão: p/default, baixada do registro do Semgrep)")
+    ap.add_argument("--postgres-env", metavar="VARIAVEL",
+                    help="nome da variável de ambiente com a URL de um Postgres para conferir RLS no banco real "
+                         "(use homologação ou um usuário só leitura)")
     ap.add_argument("--ignorar", action="append", default=[], help="padrão glob de arquivos a ignorar (repetível)")
     args = ap.parse_args()
 
@@ -484,16 +976,33 @@ def main() -> int:
         return 2
     achados = verificar_conteudo(raiz, args.ignorar) + verificar_estrutura(raiz)
     notas: list[str] = []
-    if not args.sem_ferramentas:
-        a2, notas = ferramentas(raiz)
+    incompletas: list[str] = []
+    if args.postgres_env:
+        a2, erro = rls_no_banco(args.postgres_env)
         achados += a2
-    texto = relatorio(raiz, achados, notas)
+        if erro:
+            incompletas.append(f"RLS no banco não verificado: {erro}")
+        else:
+            notas.append(f"RLS conferido no banco indicado por {args.postgres_env}.")
+    if args.sem_ferramentas:
+        incompletas.append("ferramentas externas desativadas por --sem-ferramentas (histórico do Git e dependências não auditados)")
+    else:
+        for executar in (executar_gitleaks, auditar_dependencias, lambda r: executar_semgrep(r, args.semgrep_config)):
+            a2, n2, i2 = executar(raiz)
+            achados += a2
+            notas += n2
+            incompletas += i2
+    texto, status = relatorio(raiz, achados, notas, incompletas, args.aceitar_incompleto)
     if args.saida:
         Path(args.saida).write_text(texto, encoding="utf-8")
-        print(f"Relatório gravado em {args.saida}")
+        print(f"Relatório gravado em {args.saida} · {status}")
     else:
         print(texto)
-    return 1 if any(a.gravidade == "ALTA" for a in achados) else 0
+    if status == "REPROVADO":
+        return 1
+    if status == "INCOMPLETO":
+        return 3
+    return 0
 
 
 if __name__ == "__main__":

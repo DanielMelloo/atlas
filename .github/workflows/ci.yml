@@ -19,7 +19,17 @@ jobs:
         run: |
           python3 ferramentas/dividir_atlas.py
           git diff --exit-code -- atlas/references/atlas
-      - name: O atlas segue o atlas
-        run: python3 atlas/scripts/verificar.py . --sem-ferramentas --ignorar "testes/*"  # testes/ contém exemplos vulneráveis de propósito
-      - name: Segredos no histórico
-        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
+      - name: Instalar gitleaks conferido por SHA-256
+        run: |
+          curl -sSfL -o /tmp/gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tgz" | sha256sum -c -
+          tar xzf /tmp/gitleaks.tgz -C /tmp gitleaks && sudo mv /tmp/gitleaks /usr/local/bin/
+      - name: O atlas segue o atlas (incompleto também falha)
+        # testes/ contém exemplos vulneráveis de propósito
+        run: |
+          codigo=0
+          python3 atlas/scripts/verificar.py . --ignorar "testes/*" --saida /tmp/relatorio.md || codigo=$?
+          cat /tmp/relatorio.md >> "$GITHUB_STEP_SUMMARY"
+          exit $codigo
+      - name: Avaliação automática dos casos da skill (estrutura)
+        run: python3 evals/rodar.py --validar

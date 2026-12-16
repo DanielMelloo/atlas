@@ -1,5 +1,6 @@
 # Copie para .pre-commit-config.yaml no projeto e rode: pre-commit install
 # Versão fixada em 16/12/2026. Atualize periodicamente (INF-04).
+# O hook do atlas aceita resultado incompleto para ser rápido: a verificação completa roda no CI.
 repos:
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
@@ -9,6 +10,6 @@ repos:
     hooks:
       - id: atlas-verificar
         name: verificação do Atlas
-        entry: python3 .atlas/verificar.py . --sem-ferramentas
+        entry: python3 .atlas/verificar.py . --sem-ferramentas --aceitar-incompleto
         language: system
         pass_filenames: false
