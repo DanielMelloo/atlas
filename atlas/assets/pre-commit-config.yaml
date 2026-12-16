@@ -1,0 +1,14 @@
+# Copie para .pre-commit-config.yaml no projeto e rode: pre-commit install
+# Atualize o rev para a versão mais recente do gitleaks (INF-04).
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: atlas-verificar
+        name: verificação do Atlas
+        entry: python3 .atlas/verificar.py . --sem-ferramentas
+        language: system
+        pass_filenames: false
