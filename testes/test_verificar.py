@@ -171,5 +171,19 @@ class TestVerificador(unittest.TestCase):
         self.assertEqual(saida.count("| BD-02 |"), 3)
 
 
+    def test_le_lista_json_com_ruido_do_stderr(self):
+        # Saída real do gitleaks: lista JSON seguida de linhas coloridas no stderr.
+        self.assertEqual(verificar._json_em('[\n {"a": 1}\n]\n\x1b[90mINF\x1b[0m'), [{"a": 1}])
+        self.assertEqual(verificar._json_em('\x1b[90m6PM\x1b[0m x\n{"b": 2}'), {"b": 2})
+
+    def test_requirements_com_faixas_audita_as_fixas_e_declara_as_soltas(self):
+        escrever(self.dir, "requirements.txt", "django==5.2.16\nrequests>=2.32,<3\n")
+        cod, saida = rodar(self.dir)  # --sem-ferramentas: só a checagem estrutural
+        achados, notas, pendentes = verificar.auditar_dependencias(self.dir) if verificar.shutil.which("pip-audit") else ([], [], ["sem pip-audit"])
+        if verificar.shutil.which("pip-audit"):
+            self.assertTrue(any("sem versão fixa não auditada" in p for p in pendentes), pendentes)
+            self.assertTrue(any(a.titulo.endswith("sem versão fixa") for a in achados))
+
+
 if __name__ == "__main__":
     unittest.main()
