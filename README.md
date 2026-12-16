@@ -26,6 +26,8 @@ Gere o pacote com `python3 ferramentas/empacotar.py`, que cria `dist/atlas.skill
 | `atlas/scripts/verificar.py` | Verificador automático, só com a biblioteca padrão do Python. |
 | `atlas/assets/` | Modelos de ficha, `security.txt`, GitHub Actions e pre-commit. |
 | `evals/casos.md` | Pedidos de teste para conferir o comportamento da skill. |
+| `testes/` | Testes automáticos do verificador (`python3 -m unittest discover -s testes`). |
+| `SECURITY.md` e `docs/SEGURANCA.md` | Como reportar falhas e a ficha de segurança do próprio repositório. |
 | `ferramentas/` | Scripts para dividir o atlas e empacotar a skill. |
 
 ## Verificador avulso
@@ -34,7 +36,7 @@ Gere o pacote com `python3 ferramentas/empacotar.py`, que cria `dist/atlas.skill
 python3 atlas/scripts/verificar.py caminho/do/projeto --saida relatorio.md
 ```
 
-O verificador sai com código 1 quando há achado ALTA. Se `gitleaks`, `npm` ou `pip-audit` estiverem instalados, também verifica o histórico do Git e as dependências. Os achados são indícios para revisão: ausência de achados não prova que o projeto é seguro.
+O verificador sai com código 1 quando há achado ALTA. Ele não segue links simbólicos, mascara valores parecidos com segredos e não instala dependências do projeto verificado. Para pastas baixadas de terceiros que não vieram de um clone, use `--sem-ferramentas` ou rode num contêiner descartável, porque gitleaks e npm leem configurações do projeto. O `npm audit` envia a lista de dependências ao registro do npm. Se `gitleaks`, `npm` ou `pip-audit` estiverem instalados, também verifica o histórico do Git e as dependências. Os achados são indícios para revisão: ausência de achados não prova que o projeto é seguro.
 
 ## Atualizar o atlas
 

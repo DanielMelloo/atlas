@@ -12,6 +12,12 @@ Uso:
 Só usa a biblioteca padrão. Valores de segredos nunca são impressos.
 Código de saída: 1 se houver achado ALTA, 0 caso contrário.
 
+Segurança do próprio verificador: arquivos que são links simbólicos são ignorados,
+valores parecidos com segredos são mascarados no relatório e o git roda sem
+fsmonitor nem hooks. Mesmo assim, gitleaks, npm e pip-audit leem configurações do
+projeto. Para pastas baixadas de terceiros, que não vieram de um clone, use
+--sem-ferramentas ou rode dentro de um contêiner descartável.
+
 Um achado é um indício para revisão, não uma prova. Ausência de achados
 não prova que o projeto é seguro: as regras de autorização, pagamento e
 lógica de negócio exigem revisão e testes (veja o atlas).
@@ -31,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PASTAS_IGNORADAS = {
-    ".git", ".atlas", "node_modules", ".next", ".nuxt", "dist", "build", "out", ".venv", "venv",
+    ".git", "node_modules", ".next", ".nuxt", "dist", "build", "out", ".venv", "venv",
     "env", "__pycache__", ".mypy_cache", ".pytest_cache", "coverage", ".turbo", ".expo",
     "Pods", ".gradle", "vendor", "target", ".svelte-kit", ".vercel", ".cache",
 }
@@ -158,25 +164,46 @@ def ignorado(caminho: Path, raiz: Path, extras: list[str]) -> bool:
     rel = caminho.relative_to(raiz).as_posix()
     if any(p in PASTAS_IGNORADAS for p in caminho.relative_to(raiz).parts[:-1]):
         return True
-    if "atlas/references/" in rel or rel.startswith("atlas/scripts/"):
+    if rel == ".atlas/verificar.py":
+        return True
+    # Só pula o próprio conteúdo do atlas quando a pasta verificada é o repositório da skill.
+    if (rel.startswith("atlas/references/") or rel.startswith("atlas/scripts/")) and eh_repo_da_skill(raiz):
         return True
     nome = caminho.name
     return any(fnmatch.fnmatch(nome, g) or fnmatch.fnmatch(rel, g) for g in ARQUIVOS_IGNORADOS + extras)
 
 
-def arquivos(raiz: Path, extras: list[str]):
-    for pasta, subpastas, nomes in os.walk(raiz):
+def eh_repo_da_skill(raiz: Path) -> bool:
+    return (raiz / "atlas" / "SKILL.md").is_file() and (raiz / "ferramentas" / "dividir_atlas.py").is_file()
+
+
+def percorrer(raiz: Path):
+    """Arquivos regulares do projeto, sem seguir links simbólicos."""
+    for pasta, subpastas, nomes in os.walk(raiz, followlinks=False):
         subpastas[:] = [d for d in subpastas if d not in PASTAS_IGNORADAS]
         for nome in nomes:
             c = Path(pasta) / nome
-            if ignorado(c, raiz, extras):
+            if not c.is_symlink() and c.is_file():
+                yield c
+
+
+def procurar(raiz: Path, padrao: str):
+    for c in percorrer(raiz):
+        if fnmatch.fnmatch(c.name, padrao):
+            yield c
+
+
+def arquivos(raiz: Path, extras: list[str]):
+    for c in percorrer(raiz):
+        if ignorado(c, raiz, extras):
+            continue
+        nome = c.name
+        if c.suffix.lower() in EXTENSOES_TEXTO or nome in NOMES_TEXTO or nome.startswith(".env"):
+            try:
+                if c.stat().st_size <= TAMANHO_MAX:
+                    yield c
+            except OSError:
                 continue
-            if c.suffix.lower() in EXTENSOES_TEXTO or nome in NOMES_TEXTO or nome.startswith(".env"):
-                try:
-                    if c.stat().st_size <= TAMANHO_MAX:
-                        yield c
-                except OSError:
-                    continue
 
 
 def ler(c: Path) -> str | None:
@@ -189,8 +216,22 @@ def ler(c: Path) -> str | None:
     return dados.decode("utf-8", errors="replace")
 
 
-def resumo(linha: str) -> str:
-    linha = linha.strip()
+def mascarar(linha: str, total: bool = False) -> str:
+    """Oculta valores que podem ser segredos antes de irem para o relatório."""
+    if total:
+        linha = re.sub(r"([=:]\s*['\"]?)[^\s'\",;]+", r"\1***", linha)
+    def parece_segredo(t: str) -> bool:
+        # Nomes como NEXT_PUBLIC_SUPABASE_URL ficam visíveis; valores aleatórios não.
+        tem_digito = any(ch.isdigit() for ch in t)
+        mistura = any(ch.islower() for ch in t) and any(ch.isupper() for ch in t) and "_" not in t
+        return tem_digito or mistura
+
+    return re.sub(r"[A-Za-z0-9+/_\-]{20,}",
+                  lambda m: m.group(0)[:4] + "***" if parece_segredo(m.group(0)) else m.group(0), linha)
+
+
+def resumo(linha: str, total: bool = False) -> str:
+    linha = mascarar(linha.strip(), total)
     return (linha[:157] + "...") if len(linha) > 160 else linha
 
 
@@ -235,7 +276,7 @@ def verificar_conteudo(raiz: Path, extras: list[str]) -> list[Achado]:
                 linha = linhas[n - 1] if n - 1 < len(linhas) else ""
                 if linha.lstrip().startswith(("#", "//", "*", "--")) and r != "INF-02":
                     continue
-                achados.append(Achado(g, r, t, rel, n, resumo(linha), o))
+                achados.append(Achado(g, r, t, rel, n, resumo(linha, total=(r == "INF-02")), o))
     return achados
 
 
@@ -246,7 +287,7 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
     # .env versionado
     if git:
         try:
-            rastreados = subprocess.run(["git", "-C", str(raiz), "ls-files"], capture_output=True, text=True, timeout=60).stdout.splitlines()
+            rastreados = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(raiz), "ls-files"], capture_output=True, text=True, timeout=60).stdout.splitlines()
         except Exception:
             rastreados = []
         for f in rastreados:
@@ -273,7 +314,7 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
                                   f"{len(soltas)} linha(s) sem ==", "Fixe versões (pip-tools, uv ou poetry com lock)."))
 
     # Scripts de instalação e ações sem hash
-    for wf in list((raiz / ".github" / "workflows").glob("*.y*ml")) if (raiz / ".github" / "workflows").exists() else []:
+    for wf in [w for w in procurar(raiz, "*.y*ml") if w.parent == raiz / ".github" / "workflows"]:
         txt = wf.read_text(encoding="utf-8", errors="replace")
         for i, l in enumerate(txt.splitlines(), 1):
             m = re.search(r"uses:\s*([\w.-]+/[\w./-]+)@([\w.-]+)", l)
@@ -285,7 +326,7 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
                                       resumo(l), "Não faça checkout nem rode código do PR com segredos nesse gatilho."))
 
     # Docker
-    for comp in list(raiz.glob("docker-compose*.y*ml")) + list(raiz.glob("compose*.y*ml")):
+    for comp in [c for c in raiz.glob("*.y*ml") if not c.is_symlink() and re.match(r"(docker-)?compose", c.name)]:
         for i, l in enumerate(comp.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             m = re.search(r"['\"]?(?:(\d+\.\d+\.\d+\.\d+):)?(\d+):(\d+)['\"]?", l)
             if m and "ports" not in l and l.strip().startswith("-"):
@@ -293,7 +334,7 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
                 if interna in PORTAS_SENSIVEIS and host_ip not in ("127.0.0.1",):
                     achados.append(Achado("ALTA", "BD-01", f"Porta de {PORTAS_SENSIVEIS[interna]} publicada", comp.name, i, resumo(l),
                                           "Remova a publicação ou use 127.0.0.1:porta. O Docker ignora o firewall do sistema (CLD-03)."))
-    for df in raiz.rglob("Dockerfile*"):
+    for df in procurar(raiz, "Dockerfile*"):
         if any(p in PASTAS_IGNORADAS for p in df.relative_to(raiz).parts):
             continue
         txt = df.read_text(encoding="utf-8", errors="replace")
@@ -303,7 +344,7 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
 
     # Supabase: tabelas sem RLS
     criadas, com_rls = {}, set()
-    for sql in list(raiz.rglob("*.sql")):
+    for sql in procurar(raiz, "*.sql"):
         if any(p in PASTAS_IGNORADAS for p in sql.relative_to(raiz).parts):
             continue
         txt = sql.read_text(encoding="utf-8", errors="replace")
@@ -322,7 +363,7 @@ def verificar_estrutura(raiz: Path) -> list[Achado]:
 
     # Firebase
     for nome in ["firestore.rules", "storage.rules", "database.rules.json"]:
-        for f in raiz.rglob(nome):
+        for f in procurar(raiz, nome):
             if any(p in PASTAS_IGNORADAS for p in f.relative_to(raiz).parts):
                 continue
             txt = f.read_text(encoding="utf-8", errors="replace")
@@ -362,6 +403,9 @@ def ferramentas(raiz: Path) -> tuple[list[Achado], list[str]]:
             notas.append("gitleaks: execução sem saída legível. Rode manualmente com --redact.")
     else:
         notas.append("gitleaks não instalado: o histórico do Git não foi verificado (INF-07).")
+    for cfg in [".gitleaks.toml", ".gitleaksignore"]:
+        if (raiz / cfg).exists():
+            notas.append(f"O projeto tem {cfg}: confira se as exceções não escondem segredos reais.")
 
     if (raiz / "package.json").exists():
         if shutil.which("npm") and any((raiz / l).exists() for l in ["package-lock.json", "npm-shrinkwrap.json"]):
@@ -380,8 +424,14 @@ def ferramentas(raiz: Path) -> tuple[list[Achado], list[str]]:
             notas.append("npm audit não executado (npm ou package-lock.json ausente).")
 
     if (raiz / "requirements.txt").exists() or (raiz / "pyproject.toml").exists():
-        if shutil.which("pip-audit"):
-            args = ["pip-audit", "-f", "json"] + (["-r", "requirements.txt"] if (raiz / "requirements.txt").exists() else [])
+        if not shutil.which("pip-audit"):
+            notas.append("pip-audit não instalado: dependências Python não auditadas.")
+        elif not (raiz / "requirements.txt").exists():
+            notas.append("pip-audit não executado: sem requirements.txt. Rode pip-audit no ambiente já instalado do projeto.")
+        else:
+            # --no-deps --disable-pip: audita as versões fixadas sem instalar nada,
+            # porque instalar pacotes de um projeto desconhecido executa código dele.
+            args = ["pip-audit", "-f", "json", "-r", "requirements.txt", "--no-deps", "--disable-pip"]
             cod, saida = rodar(args, raiz)
             try:
                 dados = json.loads(saida[saida.index("{"):] if saida.lstrip().startswith("{") else saida[saida.index("["):])
@@ -392,9 +442,7 @@ def ferramentas(raiz: Path) -> tuple[list[Achado], list[str]]:
                     achados.append(Achado("ALTA", "DEV-01", f"{len(vuln)} pacote(s) Python com falha conhecida", "requirements.txt", 0,
                                           ", ".join(d["name"] for d in vuln[:8]), "Atualize para versões corrigidas e repita os testes."))
             except Exception:
-                notas.append("pip-audit: não foi possível ler o resultado.")
-        else:
-            notas.append("pip-audit não instalado: dependências Python não auditadas.")
+                notas.append("pip-audit: não foi possível ler o resultado (exige versões fixadas com ==).")
     return achados, notas
 
 
@@ -412,6 +460,7 @@ def relatorio(raiz: Path, achados: list[Achado], notas: list[str]) -> str:
         out.append("| Gravidade | Regra | Problema | Local | Trecho | O que fazer |\n| --- | --- | --- | --- | --- | --- |\n")
         for a in achados:
             local = f"{a.arquivo}:{a.linha}" if a.linha else a.arquivo
+            local = local.replace("|", "\\|").replace("`", "'")
             trecho = a.trecho.replace("|", "\\|").replace("`", "'")
             out.append(f"| {a.gravidade} | {a.regra} | {a.titulo} | `{local}` | {trecho} | {a.orientacao} |\n")
     else:
