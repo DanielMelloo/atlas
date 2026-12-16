@@ -698,14 +698,20 @@ def rodar(cmd: list[str], pasta: Path, tempo: int = 300, env: dict | None = None
 
 
 def _json_em(saida: str):
-    """Primeiro documento JSON da saída (objeto ou lista)."""
-    for abre in ("{", "["):
-        i = saida.find(abre)
-        if i >= 0:
-            try:
-                return json.JSONDecoder().raw_decode(saida[i:])[0]
-            except ValueError:
-                continue
+    """Primeiro documento JSON válido da saída, na ordem em que aparece (objeto ou lista).
+
+    A saída mistura stdout e stderr; linhas coloridas como "[90m" são puladas.
+    """
+    decodificador = json.JSONDecoder()
+    tentativas = 0
+    for m in re.finditer(r"[\[{]", saida):
+        tentativas += 1
+        if tentativas > 500:
+            break
+        try:
+            return decodificador.raw_decode(saida[m.start():])[0]
+        except ValueError:
+            continue
     raise ValueError("sem JSON")
 
 
@@ -830,7 +836,21 @@ def auditar_dependencias(raiz: Path) -> tuple[list[Achado], list[str], list[str]
             temporario = None
             try:
                 if tipo == "requirements":
-                    alvo = arquivo
+                    linhas_req, soltas = [], []
+                    for linha in arquivo.read_text(encoding="utf-8", errors="replace").splitlines():
+                        limpa = linha.split("#")[0].strip()
+                        if not limpa or limpa.startswith("-"):
+                            continue
+                        (linhas_req if re.match(r"^[A-Za-z0-9_.\[\],-]+==[^,;]+$", limpa) else soltas).append(limpa)
+                    if soltas:
+                        incompletas.append(f"{rel}: {len(soltas)} dependência(s) sem versão fixa não auditada(s), como "
+                                           f"{re.split(r'[<>=!~\[ ]', soltas[0])[0]}")
+                        achados.append(Achado("BAIXA", "INF-04", f"{len(soltas)} dependência(s) Python sem versão fixa", rel, 0, "",
+                                              "Fixe as versões com lock (pip-tools, uv ou poetry) para instalação reproduzível e auditoria."))
+                    temporario = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
+                    temporario.write("\n".join(linhas_req) + "\n")
+                    temporario.close()
+                    alvo = Path(temporario.name)
                 else:
                     linhas_req = _requisitos_de_lock(arquivo, tipo)
                     temporario = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
