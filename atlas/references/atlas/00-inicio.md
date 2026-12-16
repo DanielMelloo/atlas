@@ -2,11 +2,11 @@
 
 # Atlas de cibersegurança para aplicações e servidores
 
-**Edição 2.0 · 16/12/2026 · Desenvolvimento com IA, infraestrutura, pagamentos e resposta a incidentes**
+**Edição 2.1 · 16/12/2026 · Desenvolvimento com IA, infraestrutura, pagamentos e resposta a incidentes**
 
 **Revisar até 16/12/2027.** Leis, resoluções da ANPD, leiautes fiscais e padrões técnicos mudam. Depois dessa data, confira as referências antes de confiar nos prazos e números deste atlas.
 
-[115 regras](#como-usar) · [51 ameaças](11-ameacas.md#catálogo-de-ameaças) · [13 procedimentos de resposta](12-resposta-incidentes.md#resposta-a-incidentes) · [56 verificações](13-testes.md#testes-de-aceitação) · [10 critérios de publicação](01-publicacao.md#bloqueios-de-publicação) · [O que mudou na 2.0](15-referencias.md#histórico-de-versões)
+[116 regras](#como-usar) · [51 ameaças](11-ameacas.md#catálogo-de-ameaças) · [13 procedimentos de resposta](12-resposta-incidentes.md#resposta-a-incidentes) · [56 verificações](13-testes.md#testes-de-aceitação) · [10 critérios de publicação](01-publicacao.md#bloqueios-de-publicação) · [O que mudou na 2.1](15-referencias.md#histórico-de-versões)
 
 Este atlas acompanha uma aplicação conectada à internet, do computador de quem programa até a recuperação depois de um incidente. Use-o para orientar o assistente de código, revisar mudanças, configurar a produção e responder a alertas. Inclui orientações para o Brasil. Adapte os controles ao risco, à arquitetura e aos contratos do produto. Nenhuma lista garante segurança total.
 

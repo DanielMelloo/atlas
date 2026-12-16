@@ -1,6 +1,6 @@
 # Atlas
 
-Skill que aplica o **Atlas de Cibersegurança 2.0** a qualquer projeto. Ela cobre segurança técnica, LGPD, Marco Civil, Código de Defesa do Consumidor, ECA Digital e nota fiscal, com foco em aplicações feitas com ajuda de IA no Brasil.
+Skill que aplica o **Atlas de Cibersegurança 2.1** a qualquer projeto. Ela cobre segurança técnica, LGPD, Marco Civil, Código de Defesa do Consumidor, ECA Digital e nota fiscal, com foco em aplicações feitas com ajuda de IA no Brasil.
 
 Ao criar, alterar, revisar ou publicar uma aplicação, a skill:
 
@@ -10,6 +10,7 @@ Ao criar, alterar, revisar ou publicar uma aplicação, a skill:
 - implementa com as proteções embutidas e escreve testes de sucesso, recusa e repetição;
 - roda um verificador automático de segredos, SQL montado com texto, CORS, TLS, RLS, regras do Firebase, portas do Docker e dependências;
 - relata as regras atendidas, as pendências e os pontos para advogado ou contador.
+- ao fim de uma revisão, oferece provar os achados (AUD-03): escreve testes que falham enquanto a falha existe, com checagem de controle e contraprova por uma correção mínima numa cópia, sem tocar em produção nem no seu código.
 
 ## Instalação
 

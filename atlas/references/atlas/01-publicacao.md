@@ -48,7 +48,7 @@ Use este índice como roteiro de revisão. A terceira coluna aponta para os [tes
 | 23 · Arquivos expostos | `.env`, chaves, cópias e arquivos internos fora do conteúdo público | INF-06 · T43 |
 | 24 · Histórico Git | Varredura histórica documentada, credenciais expostas substituídas e antigas revogadas | INF-07, CRI-02 · T31, T44 |
 | 25 · Revisão completa | Código, banco, integrações, infraestrutura e operação avaliados com limites explícitos | AUD-01 · T47 |
-| 26 · Simulação e correção | Cenários adversos simulados em ambiente autorizado, correções testadas novamente e relatório com evidências | AUD-02, LEG-04 · T47 |
+| 26 · Simulação e correção | Cenários adversos simulados em ambiente autorizado, correções testadas novamente e relatório com evidências | AUD-02, AUD-03, LEG-04 · T47 |
 | 27 · Portas e servidor | Só portas públicas previstas abertas. SSH sem senha e sem `root`. Banco, cache e busca fora da internet | CLD-03, BD-01 · T48 |
 | 28 · Pacotes e scripts de terceiros | Pacotes sugeridos pela IA conferidos, scripts de instalação controlados e scripts externos com integridade | IA-02, INF-04, WEB-04 · T01, T45, T49 |
 | 29 · Interruptores e reversões | Funções de risco desligáveis sem nova versão. Estornos, MED e contestações revertem o benefício | OPS-05, PAG-08 · T52, T53 |

@@ -125,6 +125,10 @@ Estas fontes orientam a implementação e a revisão. Normas legais e regulament
 
 ## Histórico de versões
 
+**2.1 · 16/12/2026**
+
+- **Nova regra.** AUD-03 (prova dos achados): teste que falha enquanto a falha existe, checagem de controle, contraprova com correção mínima em cópia temporária e classificação de cada achado. 116 regras.
+
 **2.0 · 16/12/2026**
 
 - **Correções.** WEB-02 misturava XSS com desserialização e scripts de terceiros: esses pontos foram para VAL-03 e WEB-04. AUT-04 agora trata o limite de 72 bytes do bcrypt, que contrariava AUT-03. PAG-04 deixou de exigir o desligamento do webhook em provedores Pix sem assinatura: o aviso pode servir só como gatilho de consulta autenticada, sem que seu conteúdo seja usado. O link do NIST CSF foi corrigido.
