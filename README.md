@@ -1,0 +1,49 @@
+# Atlas
+
+Skill que aplica o **Atlas de Cibersegurança 2.0** a qualquer projeto. Ela cobre segurança técnica, LGPD, Marco Civil, Código de Defesa do Consumidor, ECA Digital e nota fiscal, com foco em aplicações feitas com ajuda de IA no Brasil.
+
+Ao criar, alterar, revisar ou publicar uma aplicação, a skill:
+
+- abre ou cria a ficha de segurança do projeto (`docs/SEGURANCA.md`), para não repetir perguntas entre sessões;
+- define o perfil do projeto (protótipo, produção, ou dinheiro e dados sensíveis) e aplica o mínimo obrigatório de cada um;
+- lê só as partes do atlas que a tarefa toca e usa receitas prontas para Next.js + Supabase, Node/Express, Django/Flask e Firebase/Expo;
+- implementa com as proteções embutidas e escreve testes de sucesso, recusa e repetição;
+- roda um verificador automático de segredos, SQL montado com texto, CORS, TLS, RLS, regras do Firebase, portas do Docker e dependências;
+- relata as regras atendidas, as pendências e os pontos para advogado ou contador.
+
+## Instalação
+
+Baixe `atlas.skill` na página de [Releases](../../releases) ou gere o pacote com `python3 ferramentas/empacotar.py`, que cria `dist/atlas.skill`. Depois adicione o pacote como skill no Claude. Ela é acionada sozinha nos pedidos de desenvolvimento ou com `/atlas`.
+
+## Estrutura
+
+| Caminho | Conteúdo |
+| --- | --- |
+| `docs/ATLAS_DE_CIBERSEGURANCA.md` | O atlas completo, para leitura humana. **Fonte única:** edite só aqui. |
+| `atlas/SKILL.md` | Instruções da skill. |
+| `atlas/references/atlas/` | Atlas dividido por assunto, gerado a partir de `docs/`. Não edite à mão. |
+| `atlas/references/stacks/` | Receitas por stack. |
+| `atlas/scripts/verificar.py` | Verificador automático, só com a biblioteca padrão do Python. |
+| `atlas/assets/` | Modelos de ficha, `security.txt`, GitHub Actions e pre-commit. |
+| `evals/casos.md` | Pedidos de teste para conferir o comportamento da skill. |
+| `ferramentas/` | Scripts para dividir o atlas e empacotar a skill. |
+
+## Verificador avulso
+
+```bash
+python3 atlas/scripts/verificar.py caminho/do/projeto --saida relatorio.md
+```
+
+O verificador sai com código 1 quando há achado ALTA. Se `gitleaks`, `npm` ou `pip-audit` estiverem instalados, também verifica o histórico do Git e as dependências. Os achados são indícios para revisão: ausência de achados não prova que o projeto é seguro.
+
+## Atualizar o atlas
+
+1. Edite `docs/ATLAS_DE_CIBERSEGURANCA.md`.
+2. Rode `python3 ferramentas/empacotar.py`. Ele regenera `atlas/references/atlas/` e o pacote.
+3. Rode os casos de `evals/casos.md` e publique um novo release.
+
+O atlas deve ser revisado até **16/12/2027**, porque leis, resoluções e leiautes fiscais mudam.
+
+## Aviso
+
+Este material orienta a implementação e a revisão. Ele não substitui uma avaliação de segurança independente, nem a análise de advogado e contador para o caso concreto, e não certifica conformidade.
