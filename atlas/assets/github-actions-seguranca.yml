@@ -1,6 +1,7 @@
 # Copie para .github/workflows/seguranca.yml no projeto.
 # Requer a cópia do verificador em .atlas/verificar.py (a skill faz isso).
-# Versões fixadas em 16/12/2026. Atualize periodicamente mantendo o hash completo (INF-04).
+# Versões fixadas em 16/12/2026: ação por hash do commit e binários por SHA-256 (INF-04).
+# O passo falha com achado ALTA (código 1) e também com verificação incompleta (código 3).
 name: seguranca
 on:
   push:
@@ -16,13 +17,20 @@ jobs:
         with:
           fetch-depth: 0          # histórico completo para a busca de segredos
           persist-credentials: false
-      - name: Verificação do Atlas (falha com achado ALTA)
-        run: python3 .atlas/verificar.py . --sem-ferramentas --saida relatorio-atlas.md || (cat relatorio-atlas.md; exit 1)
-      - name: Segredos no histórico (gitleaks)
-        run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
-      - name: Dependências Node
-        if: hashFiles('package-lock.json') != ''
-        run: npm audit --omit=dev --audit-level=high
-      - name: Dependências Python
-        if: hashFiles('requirements.txt') != ''
-        run: pipx run --spec pip-audit==2.10.1 pip-audit -r requirements.txt
+      - name: Instalar gitleaks conferido por SHA-256
+        run: |
+          curl -sSfL -o gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz" | sha256sum -c -
+          tar xzf gitleaks.tgz gitleaks && sudo mv gitleaks /usr/local/bin/ && rm gitleaks.tgz
+      - name: Instalar pip-audit
+        if: hashFiles('**/requirements*.txt', '**/poetry.lock', '**/uv.lock', '**/Pipfile.lock') != ''
+        run: pipx install pip-audit==2.10.1
+      - name: Instalar pnpm
+        if: hashFiles('**/pnpm-lock.yaml') != ''
+        run: npm install -g pnpm@10.0.0
+      - name: Verificação do Atlas
+        run: |
+          codigo=0
+          python3 .atlas/verificar.py . --saida relatorio-atlas.md || codigo=$?
+          cat relatorio-atlas.md >> "$GITHUB_STEP_SUMMARY"
+          exit $codigo
