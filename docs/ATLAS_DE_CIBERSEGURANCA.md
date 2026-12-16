@@ -1,10 +1,10 @@
 # Atlas de cibersegurança para aplicações e servidores
 
-**Edição 2.0 · 16/12/2026 · Desenvolvimento com IA, infraestrutura, pagamentos e resposta a incidentes**
+**Edição 2.1 · 16/12/2026 · Desenvolvimento com IA, infraestrutura, pagamentos e resposta a incidentes**
 
 **Revisar até 16/12/2027.** Leis, resoluções da ANPD, leiautes fiscais e padrões técnicos mudam. Depois dessa data, confira as referências antes de confiar nos prazos e números deste atlas.
 
-[115 regras](#como-usar) · [51 ameaças](#catálogo-de-ameaças) · [13 procedimentos de resposta](#resposta-a-incidentes) · [56 verificações](#testes-de-aceitação) · [10 critérios de publicação](#bloqueios-de-publicação) · [O que mudou na 2.0](#histórico-de-versões)
+[116 regras](#como-usar) · [51 ameaças](#catálogo-de-ameaças) · [13 procedimentos de resposta](#resposta-a-incidentes) · [56 verificações](#testes-de-aceitação) · [10 critérios de publicação](#bloqueios-de-publicação) · [O que mudou na 2.1](#histórico-de-versões)
 
 Este atlas acompanha uma aplicação conectada à internet, do computador de quem programa até a recuperação depois de um incidente. Use-o para orientar o assistente de código, revisar mudanças, configurar a produção e responder a alertas. Inclui orientações para o Brasil. Adapte os controles ao risco, à arquitetura e aos contratos do produto. Nenhuma lista garante segurança total.
 
@@ -147,7 +147,7 @@ Use este índice como roteiro de revisão. A terceira coluna aponta para os [tes
 | 23 · Arquivos expostos | `.env`, chaves, cópias e arquivos internos fora do conteúdo público | INF-06 · T43 |
 | 24 · Histórico Git | Varredura histórica documentada, credenciais expostas substituídas e antigas revogadas | INF-07, CRI-02 · T31, T44 |
 | 25 · Revisão completa | Código, banco, integrações, infraestrutura e operação avaliados com limites explícitos | AUD-01 · T47 |
-| 26 · Simulação e correção | Cenários adversos simulados em ambiente autorizado, correções testadas novamente e relatório com evidências | AUD-02, LEG-04 · T47 |
+| 26 · Simulação e correção | Cenários adversos simulados em ambiente autorizado, correções testadas novamente e relatório com evidências | AUD-02, AUD-03, LEG-04 · T47 |
 | 27 · Portas e servidor | Só portas públicas previstas abertas. SSH sem senha e sem `root`. Banco, cache e busca fora da internet | CLD-03, BD-01 · T48 |
 | 28 · Pacotes e scripts de terceiros | Pacotes sugeridos pela IA conferidos, scripts de instalação controlados e scripts externos com integridade | IA-02, INF-04, WEB-04 · T01, T45, T49 |
 | 29 · Interruptores e reversões | Funções de risco desligáveis sem nova versão. Estornos, MED e contestações revertem o benefício | OPS-05, PAG-08 · T52, T53 |
@@ -169,7 +169,7 @@ Use este índice como roteiro de revisão. A terceira coluna aponta para os [tes
 
 ### Texto para incluir no pedido ao assistente
 
-> Leia ATLAS_DE_CIBERSEGURANCA.md (ou use a skill `atlas`) antes de alterar o projeto. Identifique as regras aplicáveis, os dados envolvidos e as ações que devem ser recusadas. Faça a menor mudança que resolva o problema sem enfraquecer as proteções. Use somente dados fictícios e serviços de teste. Inclua testes de sucesso, recusa e repetição quando houver efeitos persistentes. Ao concluir, informe os arquivos alterados, os IDs das regras atendidas, os testes executados e o que ficou sem verificação. Não publique nem altere produção por conta própria. Antes de instalar qualquer pacote novo, informe nome exato, versão e motivo e aguarde aprovação. Quando o pedido incluir uma revisão completa, percorra os 30 itens e entregue o relatório de segurança conforme AUD-01 e AUD-02.
+> Leia ATLAS_DE_CIBERSEGURANCA.md (ou use a skill `atlas`) antes de alterar o projeto. Identifique as regras aplicáveis, os dados envolvidos e as ações que devem ser recusadas. Faça a menor mudança que resolva o problema sem enfraquecer as proteções. Use somente dados fictícios e serviços de teste. Inclua testes de sucesso, recusa e repetição quando houver efeitos persistentes. Ao concluir, informe os arquivos alterados, os IDs das regras atendidas, os testes executados e o que ficou sem verificação. Não publique nem altere produção por conta própria. Antes de instalar qualquer pacote novo, informe nome exato, versão e motivo e aguarde aprovação. Quando o pedido incluir uma revisão completa, percorra os 30 itens e entregue o relatório de segurança conforme AUD-01 a AUD-03.
 
 ## Cadastro e login
 
@@ -780,7 +780,7 @@ Os casos abaixo são modelos. Registre o resultado por regra aplicável e amplie
 | T44 | INF-07, CRI-02 | Conferir a cobertura do histórico e simular em repositório descartável uma credencial fictícia já removida da versão atual | Ferramenta identifica o marcador histórico sem mostrar o valor. Equipe comprova substituição simulada, revogação e proteção contra recorrência |
 | T45 | INF-04, DEV-01 | Comparar inventário e alertas de dependências antes e depois das atualizações e remoções | Versões corrigidas confirmadas, pacotes sem uso removidos, instalação limpa, compilação e testes aprovados ou pendências registradas |
 | T46 | PAG-04 a PAG-06 | Usar eventos oficiais de teste válidos, alterados, repetidos e vencidos quando aplicável. Simular também o modo sem assinatura, com aviso de conteúdo falso | Somente assinatura válida avança para confirmação, sem efeito duplicado. Na ausência de suporte a assinatura, o conteúdo do aviso é ignorado e somente a consulta autenticada atualiza o estado financeiro |
-| T47 | AUD-01 a AUD-02, LEG-04 | Confrontar a autorização, o escopo revisado, os casos de recusa e sucesso e as evidências de cada correção com o relatório | Autorização escrita anexada, cada conclusão tem evidência, cada falha corrigida foi testada novamente e os limites da avaliação estão declarados |
+| T47 | AUD-01 a AUD-03, LEG-04 | Confrontar a autorização, o escopo revisado, os casos de recusa e sucesso e as evidências de cada correção com o relatório | Autorização escrita anexada, cada conclusão tem evidência, cada achado tem classificação de prova (AUD-03), cada falha corrigida foi testada novamente e os limites da avaliação estão declarados |
 | T48 | CLD-03, BD-01 | Com autorização, varrer de fora as portas do ambiente, tentar SSH com senha e como `root` e conectar diretamente a banco, cache e busca | Só as portas previstas respondem. SSH recusa senha e `root`. Banco, cache e busca inacessíveis pela internet e protegidos por senha na rede interna |
 | T49 | WEB-04, WEB-05 | Enviar SVG e HTML com script inerte, imagem com localização GPS e compactado com caminho `../`. Alterar o hash esperado de um script de terceiro | Nenhum script executa no domínio da aplicação, metadados removidos, extração fora da pasta recusada e script com integridade divergente bloqueado |
 | T50 | VAL-01, VAL-03 | Enviar corpo com `__proto__`, XML com entidade externa, objeto serializado, corpo muito aninhado, expressão que trava regex e CSV iniciado por `=` | Tudo recusado ou tratado como texto, sem leitura de arquivo local, alteração de objetos globais, travamento ou fórmula ativa |
@@ -796,6 +796,8 @@ Os casos abaixo são modelos. Registre o resultado por regra aplicável e amplie
 **AUD-01 · Revise o sistema inteiro dentro do escopo autorizado.** Identifique versão, arquitetura, ambientes, integrações, responsáveis, dados críticos e limites de acesso. Compare os [30 itens de segurança](#30-itens-de-segurança) com a implementação e examine as demais regras aplicáveis. Inclua código, configurações reais, controles de acesso, banco, infraestrutura, dependências, histórico Git, pagamentos, monitoramento e recuperação. Para cada área, indique o que foi avaliado e o que ficou de fora.
 
 **AUD-02 · Simule falhas, corrija e comprove.** Em ambiente isolado e autorizado, use perfis de teste, dados fictícios e simuladores de integrações para testar o comportamento diante de ações indevidas e falhas. Compare o fluxo permitido com o recusado. Confirme os efeitos sobre dados, sessões, alertas e pagamentos. Se um controle falhar, registre o impacto, corrija a causa, adicione um teste de regressão, repita o caso e valide que o uso legítimo continua funcionando. Antes de uma publicação de alto risco, planeje também uma avaliação independente por profissionais autorizados.
+
+**AUD-03 · Prove cada achado antes de pedir a correção.** Um achado só vira **comprovado** quando há prova reproduzível; sem ela, é **suspeito**. Prove em cópia local ou homologação, com dados fictícios e simuladores dos provedores, nunca contra produção nem com credenciais encontradas na revisão (LEG-04). Escreva o teste afirmando o comportamento seguro, para que ele falhe enquanto a falha existir e passe depois da correção. Inclua uma checagem de controle que passe hoje, como o limite funcionando com o mesmo IP, para mostrar que o teste falha pelo motivo certo e não por preparação errada. Faça a contraprova: aplique uma correção mínima numa cópia temporária, confirme que o teste passa e que a suíte do projeto continua passando, e desfaça a cópia. Quando a falha é de configuração, versão ou arquivo exposto, a prova é a evidência objetiva: caminho, versão instalada, aviso de vulnerabilidade ou hash, nunca o valor de um segredo. Classifique cada achado como **comprovado por teste**, **comprovado por evidência**, **não reproduzido**, que deve ser rebaixado ou descartado no relatório, ou **não testável aqui**, que continua suspeito e registra o que falta para provar. Não altere o código do projeto sem autorização: entregue o teste e a correção mínima como arquivos separados.
 
 ### Modelo de relatório de segurança
 
@@ -816,6 +818,7 @@ Para cada problema confirmado, complete uma ficha como esta.
 | Identificador e referências | Achado 01 · PAG-04 · T15 e T46 |
 | Problema e impacto | Em homologação, o sistema criou uma tarefa financeira para uma notificação sem assinatura. Isso pode gerar processamento indevido |
 | Gravidade e motivo | Alta, pois um dado sem autenticação alcançou a fila financeira |
+| Prova (AUD-03) | Comprovado por teste. O teste de regressão falha hoje, a checagem de controle passa e a contraprova com a correção mínima ficou verde |
 | Evidência anterior | Resultado de teste com dados sintéticos e contagem de tarefas antes e depois |
 | Correção aplicada | A validação obrigatória da assinatura passou a ocorrer antes da gravação na fila |
 | Evidência após correção | Aviso inválido gera zero tarefas. Aviso válido confirmado produz uma única entrega mesmo se repetido |
@@ -964,6 +967,10 @@ Estas fontes orientam a implementação e a revisão. Normas legais e regulament
 [Voltar ao início](#atlas-de-cibersegurança-para-aplicações-e-servidores)
 
 ## Histórico de versões
+
+**2.1 · 16/12/2026**
+
+- **Nova regra.** AUD-03 (prova dos achados): teste que falha enquanto a falha existe, checagem de controle, contraprova com correção mínima em cópia temporária e classificação de cada achado. 116 regras.
 
 **2.0 · 16/12/2026**
 

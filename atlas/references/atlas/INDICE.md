@@ -20,5 +20,5 @@ Leia só os arquivos que a tarefa toca. Regras usam IDs como **PAG-05**, testes 
 | [11-ameacas.md](11-ameacas.md) | Catálogo de ameaças com sinais e respostas | — | — |
 | [12-resposta-incidentes.md](12-resposta-incidentes.md) | Triagem e procedimentos P01 a P13 | — | P01 a P13 |
 | [13-testes.md](13-testes.md) | Testes de aceitação T01 a T56 | — | T01 a T56 |
-| [14-revisao-relatorio.md](14-revisao-relatorio.md) | Revisão completa, modelo de relatório e registro da versão | AUD-01 a AUD-02 | — |
+| [14-revisao-relatorio.md](14-revisao-relatorio.md) | Revisão completa, modelo de relatório e registro da versão | AUD-01 a AUD-03 | — |
 | [15-referencias.md](15-referencias.md) | Mapa OWASP, glossário, referências e histórico | — | — |

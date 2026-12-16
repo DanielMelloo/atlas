@@ -1,11 +1,11 @@
 ---
 name: atlas
-description: Aplica o Atlas de Cibersegurança 2.0 (segurança técnica, LGPD, Marco Civil, consumidor, ECA Digital e nota fiscal) a qualquer projeto. Use ao criar, alterar, revisar ou publicar uma aplicação, API, site, app, login, pagamento, banco de dados, upload, infraestrutura ou integração de IA, ou quando o usuário chamar /atlas.
+description: Aplica o Atlas de Cibersegurança 2.1 (segurança técnica, LGPD, Marco Civil, consumidor, ECA Digital e nota fiscal) a qualquer projeto. Use ao criar, alterar, revisar ou publicar uma aplicação, API, site, app, login, pagamento, banco de dados, upload, infraestrutura ou integração de IA, ou quando o usuário chamar /atlas.
 ---
 
 # Atlas
 
-Esta skill aplica o Atlas de Cibersegurança a qualquer projeto sem que o usuário precise pedir. O atlas tem 115 regras com IDs como **PAG-05**, 30 itens de segurança, 51 ameaças, os testes T01 a T56 e os procedimentos de resposta P01 a P13.
+Esta skill aplica o Atlas de Cibersegurança a qualquer projeto sem que o usuário precise pedir. O atlas tem 116 regras com IDs como **PAG-05**, 30 itens de segurança, 51 ameaças, os testes T01 a T56 e os procedimentos de resposta P01 a P13.
 
 **Regra central:** antes de uma operação protegida, o servidor precisa saber quem está agindo, sobre qual recurso, com qual permissão e em qual estado da operação. Se faltar qualquer um desses pontos, a ação é recusada ou fica pendente, sem conceder acesso, crédito ou produto.
 
@@ -115,6 +115,20 @@ Ao final, informe:
   1. Rode o verificador.
   2. Percorra os 30 itens de segurança e os bloqueios de publicação (`references/atlas/01-publicacao.md`), marcando cada um como verificado, pendente, falhou ou não aplicável, sempre com evidência.
   3. Entregue no formato do modelo de relatório de `references/atlas/14-revisao-relatorio.md`.
+  4. Termine o relatório com uma única pergunta: se o usuário quer que você **prove** os achados. Diga quais dá para provar com teste, quais só com evidência e quais não dá para provar aqui. Não comece a prova sem o sim.
 
   Só recomende publicar sem bloqueio pendente.
+- **Prova dos achados (AUD-03):** depois do sim, ou quando o usuário pedir para provar ou confirmar uma vulnerabilidade:
+  1. Trabalhe numa cópia local do projeto, com dados fictícios e os provedores simulados (mock). Nunca teste contra produção, nunca use credenciais encontradas na revisão e não instale pacotes sem aprovação (IA-02).
+  2. Para cada achado ALTA ou MÉDIA testável, escreva um teste no padrão do projeto que afirme o comportamento **seguro**. Ele falha enquanto a falha existir. Exercite o caminho real, como a rota da API ou o serviço que o webhook chama, e não uma função isolada que o atacante não alcança.
+  3. Inclua uma checagem de controle que passe hoje, como uma pré-condição do fluxo ou o limite funcionando com o mesmo IP. Se a checagem falhar, o problema é a preparação do teste, não o achado.
+  4. Rode os testes. O achado só está comprovado se o teste falhar exatamente na asserção da falha, com uma mensagem que explique o impacto.
+  5. Faça a contraprova: aplique uma correção mínima na cópia, confirme que os testes passam e que a suíte inteira do projeto continua verde, salve o diff e desfaça a correção. Confirme que os testes voltam a falhar.
+  6. Para falhas de configuração, versão ou arquivo exposto, a prova é a evidência objetiva: caminho, versão instalada, aviso de vulnerabilidade ou hash. Nunca mostre o valor de um segredo.
+  7. Atualize o relatório com a classificação de cada achado:
+     - comprovado por teste;
+     - comprovado por evidência;
+     - não reproduzido, que deve ser rebaixado ou descartado;
+     - não testável aqui, que continua suspeito e registra o que falta para provar.
+  8. Entregue o arquivo de testes e o patch da correção mínima como arquivos separados. Avise que o patch é ponto de partida, e aponte o que ele não cobre. Só altere o repositório do usuário se ele pedir.
 - **Incidente ou alerta:** vá direto à triagem em `references/atlas/12-resposta-incidentes.md` e siga o procedimento P01 a P13 correspondente. Conter o dano vem antes de investigar.
