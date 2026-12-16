@@ -13,7 +13,7 @@ Ao criar, alterar, revisar ou publicar uma aplicação, a skill:
 
 ## Instalação
 
-Baixe `atlas.skill` na página de [Releases](../../releases) ou gere o pacote com `python3 ferramentas/empacotar.py`, que cria `dist/atlas.skill`. Depois adicione o pacote como skill no Claude. Ela é acionada sozinha nos pedidos de desenvolvimento ou com `/atlas`.
+Gere o pacote com `python3 ferramentas/empacotar.py`, que cria `dist/atlas.skill`, ou baixe-o na página de [Releases](../../releases) quando houver uma versão publicada. Depois adicione o pacote como skill no Claude. Ela é acionada sozinha nos pedidos de desenvolvimento ou com `/atlas`.
 
 ## Estrutura
 
